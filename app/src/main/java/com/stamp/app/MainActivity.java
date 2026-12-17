@@ -1,71 +1,117 @@
 package com.stamp.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
-public class MainActivity extends Activity {
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 
-    private WebView webView;
+public class MainActivity extends Activity {
+    private WebView web;
     private ValueCallback<Uri[]> filePathCallback;
-    private static final int FILE_REQ = 1001;
+    private static final int PICK = 1;
 
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        web = new WebView(this);
+        setContentView(web);
 
-        webView = new WebView(this);
-        setContentView(webView);
-
-        WebSettings s = webView.getSettings();
+        WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
         s.setAllowFileAccessFromFileURLs(true);
         s.setAllowUniversalAccessFromFileURLs(true);
 
-        webView.setWebViewClient(new WebViewClient());
-        webView.setWebChromeClient(new WebChromeClient() {
+        web.setWebViewClient(new WebViewClient());
+        web.setWebChromeClient(new WebChromeClient() {
             @Override
-            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
-                                             FileChooserParams params) {
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb,
+                                             FileChooserParams p) {
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
-                filePathCallback = callback;
-                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "image/*"});
-                startActivityForResult(Intent.createChooser(i, "اختر ملفًا"), FILE_REQ);
+                filePathCallback = cb;
+                try {
+                    startActivityForResult(p.createIntent(), PICK);
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
                 return true;
             }
         });
+        web.addJavascriptInterface(new Bridge(), "Android");
+        web.loadUrl("file:///android_asset/index.html");
 
-        webView.loadUrl("file:///android_asset/index.html");
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == FILE_REQ && filePathCallback != null) {
-            Uri[] result = null;
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                result = new Uri[]{data.getData()};
-            }
-            filePathCallback.onReceiveValue(result);
-            filePathCallback = null;
+        if (Build.VERSION.SDK_INT < 29 && Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2);
         }
     }
 
     @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        if (req == PICK && filePathCallback != null) {
+            Uri[] r = null;
+            if (res == RESULT_OK && data != null) {
+                r = WebChromeClient.FileChooserParams.parseResult(res, data);
+            }
+            filePathCallback.onReceiveValue(r);
+            filePathCallback = null;
+        }
+        super.onActivityResult(req, res, data);
+    }
+
+    @Override
     public void onBackPressed() {
-        if (webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
+        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+    }
+
+    private class Bridge {
+        @JavascriptInterface
+        public String saveFile(String name, String base64) {
+            try {
+                byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    v.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                    v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    Uri u = getContentResolver().insert(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                    if (u == null) return "insert failed";
+                    OutputStream o = getContentResolver().openOutputStream(u);
+                    o.write(bytes);
+                    o.close();
+                } else {
+                    File dir = Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS);
+                    dir.mkdirs();
+                    FileOutputStream o = new FileOutputStream(new File(dir, name));
+                    o.write(bytes);
+                    o.close();
+                }
+                return "ok";
+            } catch (Exception e) {
+                return String.valueOf(e.getMessage());
+            }
+        }
     }
 }
